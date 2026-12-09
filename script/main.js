@@ -266,10 +266,7 @@ init();
     input.focus();
   }
 
-  // 答案一旦正确就自动进入：兼容手机中文输入法（选字上屏即触发 input/compositionend）
-  // 不再依赖回车的 isComposing 判断——那在手机上会拦掉提交
-  input.addEventListener("input", passed);
-  input.addEventListener("compositionend", passed);
+  // 必须点「确认」按钮才进入；按钮 click 不受中文输入法影响，手机可靠
   btn.addEventListener("click", check);
   input.addEventListener("keydown", function (e) {
     if (e.key === "Enter") {

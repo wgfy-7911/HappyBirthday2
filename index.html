@@ -11,9 +11,16 @@
 </head>
 
 <body>
+  <div class="loadingGate" id="loadingGate">
+    <div class="loading-spinner"></div>
+    <p class="loading-text" id="loadingText">正在准备一份惊喜…</p>
+    <div class="loading-bar"><div class="loading-bar-inner" id="loadingBar"></div></div>
+    <p class="loading-percent" id="loadingPercent">0%</p>
+  </div>
+
   <button id="playPauseButton" class="play-pause" title="播放或暂停背景音乐" aria-label="播放或暂停背景音乐"></button>
 
-  <div class="verifyGate" id="verifyGate">
+  <div class="verifyGate" id="verifyGate" style="display:none">
     <p class="verify-title">验证您是否为机器人</p>
     <p class="verify-poem">最是人间 <input type="text" id="verifyInput" maxlength="6" autocomplete="off" placeholder="___"></p>
     <p class="verify-error" id="verifyError"></p>
@@ -23,6 +30,12 @@
   <div class="startSign" style="display:none">
     <p class="two" data-node-name="startHint">准备好了吗？点击开始收下这份惊喜 😊</p>
     <p id="startButton" class="two button" data-node-name="startButtonLabel">准备好了，我们开始吧！</p>
+  </div>
+
+  <div class="countdownGate" id="countdownGate" style="display:none">
+    <span class="count-num">3</span>
+    <span class="count-num">2</span>
+    <span class="count-num">1</span>
   </div>
 
   <div class="container">

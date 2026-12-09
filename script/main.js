@@ -32,6 +32,10 @@ let isPlaying = false;
 let timeline = null;
 let slideDuration = 2.5;
 
+// 配置就绪信号：main.js 初始化完成（含验证按钮绑定）后放行加载页
+let resolveAppReady;
+const appReady = new Promise(function (resolve) { resolveAppReady = resolve; });
+
 // 把配置写进页面：靠 data-node-name 属性做映射
 function applyConfig(data) {
   const config = Object.assign({}, DEFAULT_CONFIG, data);
@@ -72,7 +76,7 @@ function applyConfig(data) {
             if (p && p.catch) p.catch(function () {});
           }
         });
-        // 不在这里设 src，避免 12MB 音乐在开场页阶段就开始下载
+        // 不在这里设 src，避免 3.6MB 音乐在验证页阶段就开始下载
       }
     } else if (key === "slides") {
       buildSlides(value);
@@ -112,7 +116,7 @@ function buildSlides(slides) {
   });
 }
 
-// 首次播放时才加载音乐：12MB 文件不能在验证阶段下载，否则手机端会被拖死
+// 首次播放时才加载音乐：3.6MB 文件不能在验证阶段下载，否则手机端会被拖死
 function prepareAudio() {
   if (!audio || audio.src) return;
   audio.src = audioUrl;
@@ -127,9 +131,45 @@ function bindStart() {
 
   btn.addEventListener("click", function () {
     document.querySelector(".startSign").style.display = "none";
+    runCountdown();
+  });
+}
+
+// 倒计时准备页：3 → 2 → 1，数字 1 出现时开始播放音乐
+function runCountdown() {
+  const gate = document.getElementById("countdownGate");
+  const nums = gate ? gate.querySelectorAll(".count-num") : [];
+  if (!gate || nums.length < 3) {
+    // 没有倒计时节点时降级为原流程
     animationTimeline();
     if (audio) togglePlay(true);
     if (typeof startFireworks === "function") startFireworks();
+    return;
+  }
+
+  gate.style.display = "flex";
+  // 点开始时就开始缓冲音乐，利用 3、2 的时间下载，到 1 时直接播放
+  prepareAudio();
+
+  const tl = new TimelineMax({
+    onComplete: function () {
+      gate.style.display = "none";
+      animationTimeline();
+      if (typeof startFireworks === "function") startFireworks();
+    }
+  });
+
+  nums.forEach(function (num, i) {
+    const isLast = i === nums.length - 1;
+    const label = "num" + i;
+    tl.fromTo(num, 0.45,
+      { opacity: 0, scale: 2.2 },
+      { opacity: 1, scale: 1, ease: Power2.easeOut }, label);
+    // 数字 1（最后一个）在自己的淡入起点启动音乐
+    if (isLast) {
+      tl.call(function () { if (audio) togglePlay(true); }, null, label);
+    }
+    tl.to(num, 0.35, { opacity: 0, scale: 0.7 }, "+=0.45");
   });
 }
 
@@ -148,6 +188,7 @@ async function init() {
 
   applyConfig(custom);
   bindStart();
+  if (resolveAppReady) resolveAppReady();
 }
 
 const animationTimeline = () => {
@@ -247,7 +288,7 @@ function togglePlay(play) {
   if (!audio) return;
   isPlaying = play;
   if (play) {
-    if (!audio.src) prepareAudio(); // 兜底：若预加载没跑，这里再补上
+    if (!audio.src) prepareAudio(); // 兜底：若验证阶段没预加载，这里再补上
     const p = audio.play();
     if (p && p.catch) p.catch(function () {});
   } else {
@@ -310,3 +351,124 @@ const playPauseButton = document.getElementById("playPauseButton");
 playPauseButton.addEventListener("click", function () {
   if (audio) togglePlay(!isPlaying);
 });
+
+// 开场加载页：等配置就绪 + 音乐缓冲完成，再进入验证页
+(function setupLoadingGate() {
+  const loading = document.getElementById("loadingGate");
+  const verify = document.getElementById("verifyGate");
+  const bar = document.getElementById("loadingBar");
+  const percent = document.getElementById("loadingPercent");
+  const text = document.getElementById("loadingText");
+  if (!loading) return;
+
+  const MIN_MS = 1600;   // 至少完整走一遍进度，避免一闪而过
+  const MAX_MS = 15000;  // 硬超时兜底：慢网络最多等 15 秒必定放行
+  const start = Date.now();
+  let progress = 0;
+  let configReady = false;
+  let audioSettled = false;   // 音乐已就绪 / 失败 / 无音乐
+  let audioStarted = false;   // 是否已开始下载音乐
+  let revealed = false;
+  let timer = null;
+
+  function stage(p) {
+    if (!configReady) return "正在准备一份惊喜…";
+    if (audio && !audioSettled) return "正在装载背景音乐…";
+    if (p < 100) return "快好了…";
+    return "准备好了！";
+  }
+
+  function paint(p) {
+    p = Math.min(100, Math.round(p));
+    progress = p;
+    if (bar) bar.style.width = p + "%";
+    if (percent) percent.textContent = p + "%";
+    if (text) text.textContent = stage(p);
+  }
+
+  // 音乐真实缓冲比例 0~1
+  function bufferedRatio() {
+    if (!audio || !audio.buffered || audio.buffered.length === 0) return 0;
+    try {
+      const end = audio.buffered.end(audio.buffered.length - 1);
+      const dur = audio.duration;
+      if (dur && isFinite(dur) && dur > 0) return Math.min(1, end / dur);
+    } catch (e) {}
+    return 0;
+  }
+
+  // 配置就绪后，在加载页阶段就开始下载音乐并监听就绪
+  function beginAudio() {
+    audioStarted = true;
+    if (!audio) { audioSettled = true; return; }  // 无音乐配置，直接算就绪
+    let settled = false;
+    function settle() { if (settled) return; settled = true; audioSettled = true; }
+    // canplay/canplaythrough 都算就绪；error 也放行（静音播放不卡住）
+    audio.addEventListener("canplay", settle);
+    audio.addEventListener("canplaythrough", settle);
+    audio.addEventListener("error", settle);
+    // 兜底：缓冲接近完成时也算就绪
+    audio.addEventListener("progress", function () {
+      if (bufferedRatio() >= 0.95) settle();
+    });
+    if (audio.readyState >= 3) settle();  // HAVE_FUTURE_DATA 及以上
+    prepareAudio();  // 设置 src 并开始下载
+  }
+
+  timer = setInterval(function () {
+    if (configReady && !audioStarted) beginAudio();
+
+    let ceiling;
+    if (audioSettled) {
+      ceiling = 100;
+    } else if (audio && configReady) {
+      // 音乐缓冲中：30% 起步，按真实缓冲映射到 30~95%
+      ceiling = 30 + bufferedRatio() * 65;
+    } else {
+      ceiling = 25;  // 配置未就绪时慢慢逼近
+    }
+    const step = audioSettled ? 9 : (Math.random() * 2 + 1);
+    paint(Math.min(ceiling, progress + step));
+
+    if (audioSettled && progress >= 100) {
+      clearInterval(timer);
+      reveal();
+    }
+  }, 90);
+  paint(0);
+
+  function markConfigReady() {
+    configReady = true;
+  }
+
+  function reveal() {
+    if (revealed) return;
+    revealed = true;
+    clearInterval(timer);
+    paint(100);
+    setTimeout(function () {
+      loading.classList.add("hide");
+      if (verify) verify.style.display = "flex";
+      setTimeout(function () {
+        if (loading.parentNode) loading.parentNode.removeChild(loading);
+      }, 600);
+    }, 250);
+  }
+
+  function maybeRevealByTimeout() {
+    const elapsed = Date.now() - start;
+    if (elapsed >= MAX_MS) { audioSettled = true; reveal(); }
+  }
+
+  // 配置就绪信号；window.load 兜底；MAX_MS 硬超时
+  if (typeof appReady !== "undefined") appReady.then(markConfigReady);
+  if (document.readyState === "complete") {
+    setTimeout(markConfigReady, 100);
+  } else {
+    window.addEventListener("load", function () { setTimeout(markConfigReady, 100); });
+  }
+  const timeoutCheck = setInterval(function () {
+    maybeRevealByTimeout();
+    if (revealed) clearInterval(timeoutCheck);
+  }, 200);
+})();

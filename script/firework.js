@@ -2,6 +2,7 @@ const canvas = document.getElementById("fireworksCanvas");
 const ctx = canvas.getContext("2d");
 let fireworks = [];
 let rockets = [];
+let fireworksStarted = false;
 
 function resizeCanvas() {
   canvas.width = window.innerWidth;
@@ -210,13 +211,22 @@ function animate() {
   requestAnimationFrame(animate);
 }
 
-// 点击任意位置：原地炸开一朵
+// 点击任意位置：原地炸开一朵（开场后才响应，验证页不触发）
 document.addEventListener("click", function (e) {
+  if (!fireworksStarted) return;
   const rect = canvas.getBoundingClientRect();
   const x = e.clientX - rect.left;
   const y = e.clientY - rect.top;
   fireworks.push(new Firework(x, y, { count: 60, ring: Math.random() < 0.2 }));
 });
+
+// 点「开始」后才启动动画循环，避免验证页阶段空转拖慢输入
+function startFireworks() {
+  if (fireworksStarted) return;
+  fireworksStarted = true;
+  resizeCanvas();
+  animate();
+}
 
 // 照片与祝福页（.six）：火箭升空自动放，偶尔双发
 let autoFireworkTimer = null;
@@ -226,6 +236,7 @@ function launchRocket() {
   rockets.push(new Rocket(x, y, pickPalette()));
 }
 function startAutoFireworks() {
+  startFireworks();
   stopAutoFireworks();
   launchRocket();
   autoFireworkTimer = setInterval(function () {
@@ -240,4 +251,5 @@ function stopAutoFireworks() {
   }
 }
 
-animate();
+// 不再自动启动；由 main.js 在点「开始」时调用 startFireworks()
+

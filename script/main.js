@@ -59,12 +59,12 @@ function applyConfig(data) {
       audioUrl = value;
       if (value) {
         audio = new Audio();
-        audio.preload = "auto";
+        audio.preload = "none";
         audio.addEventListener("error", function () {
           audio = null;
           console.info("音乐文件加载失败，页面将静音播放动画");
         });
-        audio.src = value;
+        // 不在这里设 src，避免 12MB 音乐在验证页阶段就开始下载
       }
     } else if (key === "slides") {
       buildSlides(value);
@@ -114,6 +114,7 @@ function bindStart() {
     document.querySelector(".startSign").style.display = "none";
     animationTimeline();
     if (audio) togglePlay(true);
+    if (typeof startFireworks === "function") startFireworks();
   });
 }
 
@@ -231,6 +232,7 @@ function togglePlay(play) {
   if (!audio) return;
   isPlaying = play;
   if (play) {
+    if (!audio.src) audio.src = audioUrl; // 首次播放才下载音乐
     const p = audio.play();
     if (p && p.catch) p.catch(function () {});
   } else {
@@ -261,11 +263,19 @@ init();
     }
   }
 
+  let composing = false;
+  input.addEventListener("compositionstart", function () { composing = true; });
+  input.addEventListener("compositionend", function () { composing = false; });
+
   btn.addEventListener("click", check);
   input.addEventListener("keydown", function (e) {
-    if (e.key === "Enter") check();
+    // isComposing：中文输入法选字过程中的回车不当作提交
+    if (e.key === "Enter" && !composing && !e.isComposing) {
+      e.preventDefault();
+      check();
+    }
   });
-  input.focus();
+  // 不再自动 focus：手机上自动弹键盘会触发 resize、放大首屏卡顿
 })();
 
 const playPauseButton = document.getElementById("playPauseButton");

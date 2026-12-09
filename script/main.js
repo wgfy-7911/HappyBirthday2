@@ -251,31 +251,32 @@ init();
   const err = document.getElementById("verifyError");
   if (!gate || !input || !btn) return;
 
-  function check() {
-    if (input.value.trim() === "留不住") {
-      gate.style.display = "none";
-      document.querySelector(".startSign").style.display = "flex";
-      err.textContent = "";
-    } else {
-      err.textContent = "答案错误";
-      input.value = "";
-      input.focus();
-    }
+  function passed() {
+    if (input.value.trim() !== "留不住") return false;
+    gate.style.display = "none";
+    document.querySelector(".startSign").style.display = "flex";
+    err.textContent = "";
+    return true;
   }
 
-  let composing = false;
-  input.addEventListener("compositionstart", function () { composing = true; });
-  input.addEventListener("compositionend", function () { composing = false; });
+  function check() {
+    if (passed()) return;
+    err.textContent = "答案错误";
+    input.value = "";
+    input.focus();
+  }
 
+  // 答案一旦正确就自动进入：兼容手机中文输入法（选字上屏即触发 input/compositionend）
+  // 不再依赖回车的 isComposing 判断——那在手机上会拦掉提交
+  input.addEventListener("input", passed);
+  input.addEventListener("compositionend", passed);
   btn.addEventListener("click", check);
   input.addEventListener("keydown", function (e) {
-    // isComposing：中文输入法选字过程中的回车不当作提交
-    if (e.key === "Enter" && !composing && !e.isComposing) {
+    if (e.key === "Enter") {
       e.preventDefault();
       check();
     }
   });
-  // 不再自动 focus：手机上自动弹键盘会触发 resize、放大首屏卡顿
 })();
 
 const playPauseButton = document.getElementById("playPauseButton");

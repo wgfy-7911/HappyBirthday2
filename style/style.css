@@ -365,7 +365,9 @@ canvas {
 }
 
 .verify-btn {
-  padding: 10px 30px;
+  padding: 14px 40px;
+  min-height: 48px;
+  min-width: 120px;
   font-size: 1.1rem;
   background: #03C160;
   color: #fff;
@@ -373,6 +375,8 @@ canvas {
   border-radius: 6px;
   cursor: pointer;
   font-family: inherit;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .verify-btn:hover { background: #02a953; }

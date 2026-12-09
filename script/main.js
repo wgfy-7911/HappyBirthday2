@@ -252,7 +252,9 @@ init();
   if (!gate || !input || !btn) return;
 
   function passed() {
-    if (input.value.trim() !== "留不住") return false;
+    // 去掉所有空白字符再判断，兼容手机输入法可能带入的空格/全角符号
+    const v = input.value.replace(/[\s\u3000]/g, "");
+    if (v.indexOf("留不住") === -1) return false;
     gate.style.display = "none";
     document.querySelector(".startSign").style.display = "flex";
     err.textContent = "";
@@ -266,11 +268,24 @@ init();
     input.focus();
   }
 
-  // 必须点「确认」按钮才进入；按钮 click 不受中文输入法影响，手机可靠
-  btn.addEventListener("click", check);
+  let lastTouch = 0;
+  // 手机：输入框聚焦时第一次点按钮可能只收键盘、吞掉 click，用 touchend 兜底
+  btn.addEventListener("touchend", function (e) {
+    lastTouch = Date.now();
+    e.preventDefault();
+    input.blur();
+    check();
+  }, { passive: false });
+  btn.addEventListener("click", function () {
+    if (Date.now() - lastTouch < 800) return; // 触摸已处理，避免重复
+    input.blur();
+    check();
+  });
   input.addEventListener("keydown", function (e) {
-    if (e.key === "Enter") {
+    const k = (e.key || "").toLowerCase();
+    if (e.keyCode === 13 || k === "enter" || k === "go" || k === "done" || k === "search") {
       e.preventDefault();
+      input.blur();
       check();
     }
   });

@@ -142,10 +142,11 @@ function buildSlides(slides) {
   });
 }
 
-// 设置音源：预下载完成就用本地 blob，否则回退在线地址
+// 设置音源：只认已下载好的本地 blob，绝不用在线地址边下边播
+// （在线流在安卓/微信网络抖动时会 stalled → 开头有声马上断，已实测确认）
 function prepareAudio() {
-  if (!audio || audio.src) return;
-  audio.src = audioBlobUrl || audioUrl;
+  if (!audio || audio.src || !audioBlobUrl) return;
+  audio.src = audioBlobUrl;
   audio.load();
 }
 
@@ -200,22 +201,29 @@ function preloadAudioBlob(onProgress) {
   return audioFetchPromise;
 }
 
-// iOS/微信：play() 必须在用户手势的同步调用栈里真正启动，
-// 延时到倒计时回调里的 play() 会被拒绝（无声）。
-// 因此在「开始」按钮点击时直接播放且不 pause——音乐比动画早约 3 秒响起。
-// 曾试过 play→pause 解锁再把播放放到倒计时，结果 iOS 上延时 play 仍被拒。
+// iOS/微信：play() 最好在用户手势的同步调用栈里启动。
+// 音乐只认下载好的 blob：若点开始时 blob 还没下完，就等下载完成再播，
+// 绝不用在线地址边下边播（实测安卓/微信会 stalled → 开头有声马上断）。
 function unlockAudioOnGesture() {
   if (!audio || audioUnlocked) return;
-  if (!audio.src) prepareAudio();
   isPlaying = true;
   if (playPauseButton) playPauseButton.classList.add("playing");
-  const p = audio.play();
-  if (p && p.then) {
-    p.then(function () {
-      audioUnlocked = true;   // 手势内已真正开始播放，权限已解锁
-    }).catch(function () {
-      audioUnlocked = false;  // 失败则保留重试机会
-    });
+
+  function doPlay() {
+    if (!audio) return;
+    prepareAudio();          // 只认 blob，没有则不设 src
+    if (!audio.src) return;  // blob 还没就绪（或下载失败），静音降级
+    const p = audio.play();
+    if (p && p.then) {
+      p.then(function () { audioUnlocked = true; })
+       .catch(function () { audioUnlocked = false; });
+    }
+  }
+
+  if (audioBlobUrl) {
+    doPlay();                       // 已下载完：手势同步栈内立即播放
+  } else if (audioFetchPromise) {
+    audioFetchPromise.then(doPlay); // 还没下完：等 blob 就绪再播，不回退在线流
   }
 }
 
@@ -266,7 +274,8 @@ function runCountdown() {
     // 仅当 iOS 手势 play() 失败导致音频仍处于暂停时，才尝试补播（正常不会触发）
     if (isLast) {
       tl.call(function () {
-        if (audio && audio.paused && !audioUnlocked) {
+        // 只在 src 已就绪（blob 已下载）但仍暂停时补播；blob 未就绪时由 unlock 的 promise 负责
+        if (audio && audio.src && audio.paused && !audioUnlocked) {
           const p = audio.play();
           if (p && p.catch) p.catch(function () {});
         }
@@ -476,8 +485,9 @@ playPauseButton.addEventListener("click", function () {
   const text = document.getElementById("loadingText");
   if (!loading) return;
 
-  const MIN_MS = 1600;   // 至少完整走一遍进度，避免一闪而过
-  const MAX_MS = 30000;  // 硬超时兜底：给 3.6MB 音乐更充足的下载时间，最多等 30 秒必定放行
+  const MIN_MS = 1600;    // 至少完整走一遍进度，避免一闪而过
+  const MAX_MS = 30000;   // 照片等其它资源的等待上限
+  const HARD_MAX_MS = 120000; // 音乐的绝对上限：慢网下宁可多等，也要保证 blob 下完再放行
   const start = Date.now();
   let progress = 0;
   let configReady = false;
@@ -558,8 +568,19 @@ playPauseButton.addEventListener("click", function () {
 
   function maybeRevealByTimeout() {
     const elapsed = Date.now() - start;
-    // 超时兜底：音乐和照片都强制视为完成，慢网络也能进场
-    if (elapsed >= MAX_MS) { audioSettled = true; imagesSettled = true; reveal(); }
+    // 关键：音乐没下载完时绝不放行。否则用户点「开始」时 blob 未就绪，
+    // 要么回退在线流被安卓 stall，要么等下载完再播会脱离手势栈被浏览器拒绝（NotAllowedError）。
+    // 音乐是通过 preloadAudioBlob 的 then/catch 设置 audioSettled 的，这里不再强制改写它。
+    if (elapsed >= HARD_MAX_MS) {
+      // 绝对上限（2 分钟）：极端卡死才强制放行，此时静音进场好过永久卡住
+      audioSettled = true;
+      imagesSettled = true;
+      reveal();
+    } else if (elapsed >= MAX_MS && audioSettled) {
+      // 音乐已就绪，只是照片慢：30 秒后放行
+      imagesSettled = true;
+      reveal();
+    }
   }
 
   // 配置就绪信号；window.load 兜底；MAX_MS 硬超时

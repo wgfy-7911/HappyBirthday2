@@ -36,6 +36,10 @@ let slideDuration = 2.5;
 let resolveAppReady;
 const appReady = new Promise(function (resolve) { resolveAppReady = resolve; });
 
+// 图片就绪信号：所有放映照片 load/error 完成后才放行加载页，避免照片没缓冲好就放映
+let resolveImagesReady;
+const imagesReady = new Promise(function (resolve) { resolveImagesReady = resolve; });
+
 // 把配置写进页面：靠 data-node-name 属性做映射
 function applyConfig(data) {
   const config = Object.assign({}, DEFAULT_CONFIG, data);
@@ -89,11 +93,22 @@ function applyConfig(data) {
 // 根据配置动态生成照片放映页
 function buildSlides(slides) {
   const box = document.getElementById("slideshow");
-  if (!box) return;
+  if (!box) { if (resolveImagesReady) resolveImagesReady(); return; }
   box.innerHTML = "";
 
   if (!Array.isArray(slides) || slides.length === 0) {
     slides = [{ src: "img/photo-placeholder.svg", caption: "" }];
+  }
+
+  let pending = slides.length;
+  let settled = false;
+  function oneDone() {
+    if (settled) return;
+    pending -= 1;
+    if (pending <= 0) {
+      settled = true;
+      if (resolveImagesReady) resolveImagesReady();
+    }
   }
 
   slides.forEach(function (item) {
@@ -101,8 +116,13 @@ function buildSlides(slides) {
     page.className = "slide";
 
     const img = document.createElement("img");
-    img.src = item.src || item.image || "img/photo-placeholder.svg";
     img.alt = item.caption || "照片";
+    // load / error 都算完成：坏图也不阻塞，避免永远卡在加载页
+    img.addEventListener("load", oneDone, { once: true });
+    img.addEventListener("error", oneDone, { once: true });
+    img.src = item.src || item.image || "img/photo-placeholder.svg";
+    // 缓存命中时可能同步完成，兜底检查
+    if (img.complete) oneDone();
     page.appendChild(img);
 
     if (item.caption) {
@@ -380,12 +400,14 @@ playPauseButton.addEventListener("click", function () {
   let configReady = false;
   let audioSettled = false;   // 音乐已就绪 / 失败 / 无音乐
   let audioStarted = false;   // 是否已开始下载音乐
+  let imagesSettled = false;  // 所有放映照片已加载 / 失败
   let revealed = false;
   let timer = null;
 
   function stage(p) {
     if (!configReady) return "正在准备一份惊喜…";
     if (audio && !audioSettled) return "正在装载背景音乐…";
+    if (!imagesSettled) return "正在装载照片…";
     if (p < 100) return "快好了…";
     return "准备好了！";
   }
@@ -415,15 +437,13 @@ playPauseButton.addEventListener("click", function () {
     if (!audio) { audioSettled = true; return; }  // 无音乐配置，直接算就绪
     let settled = false;
     function settle() { if (settled) return; settled = true; audioSettled = true; }
-    // canplay/canplaythrough 都算就绪；error 也放行（静音播放不卡住）
-    audio.addEventListener("canplay", settle);
-    audio.addEventListener("canplaythrough", settle);
-    audio.addEventListener("error", settle);
-    // 兜底：缓冲接近完成时也算就绪
+    // 只认真正缓冲完成：canplay / readyState>=3 只够播几帧，会导致没加载好就放行
+    audio.addEventListener("canplaythrough", settle);  // 浏览器判断可完整播放
+    audio.addEventListener("error", settle);           // 失败也放行（静音不卡住）
     audio.addEventListener("progress", function () {
-      if (bufferedRatio() >= 0.95) settle();
+      if (bufferedRatio() >= 0.95) settle();           // 真实缓冲到 95% 才算就绪
     });
-    if (audio.readyState >= 3) settle();  // HAVE_FUTURE_DATA 及以上
+    if (audio.readyState >= 4) settle();  // HAVE_ENOUGH_DATA：缓存命中时直接就绪
     prepareAudio();  // 设置 src 并开始下载
   }
 
@@ -431,18 +451,20 @@ playPauseButton.addEventListener("click", function () {
     if (configReady && !audioStarted) beginAudio();
 
     let ceiling;
-    if (audioSettled) {
+    if (audioSettled && imagesSettled) {
       ceiling = 100;
-    } else if (audio && configReady) {
-      // 音乐缓冲中：30% 起步，按真实缓冲映射到 30~95%
-      ceiling = 30 + bufferedRatio() * 65;
+    } else if (audio && !audioSettled) {
+      // 音乐还没缓冲好：30% 起步，按真实缓冲映射到 30~90%
+      ceiling = 30 + bufferedRatio() * 60;
+    } else if (!imagesSettled) {
+      ceiling = 92;  // 音乐好了，照片还在加载，逼近 92% 等照片
     } else {
       ceiling = 25;  // 配置未就绪时慢慢逼近
     }
-    const step = audioSettled ? 9 : (Math.random() * 2 + 1);
+    const step = (audioSettled && imagesSettled) ? 9 : (Math.random() * 2 + 1);
     paint(Math.min(ceiling, progress + step));
 
-    if (audioSettled && progress >= 100) {
+    if (audioSettled && imagesSettled && progress >= 100) {
       clearInterval(timer);
       reveal();
     }
@@ -469,10 +491,16 @@ playPauseButton.addEventListener("click", function () {
 
   function maybeRevealByTimeout() {
     const elapsed = Date.now() - start;
-    if (elapsed >= MAX_MS) { audioSettled = true; reveal(); }
+    // 超时兜底：音乐和照片都强制视为完成，慢网络也能进场
+    if (elapsed >= MAX_MS) { audioSettled = true; imagesSettled = true; reveal(); }
   }
 
   // 配置就绪信号；window.load 兜底；MAX_MS 硬超时
+  if (typeof imagesReady !== "undefined") {
+    imagesReady.then(function () { imagesSettled = true; });
+  } else {
+    imagesSettled = true;
+  }
   if (typeof appReady !== "undefined") appReady.then(markConfigReady);
   if (document.readyState === "complete") {
     setTimeout(markConfigReady, 100);

@@ -450,7 +450,7 @@ playPauseButton.addEventListener("click", function () {
   if (!loading) return;
 
   const MIN_MS = 1600;   // 至少完整走一遍进度，避免一闪而过
-  const MAX_MS = 20000;  // 硬超时兜底：给 3.6MB 音乐更充足的下载时间，最多等 20 秒必定放行
+  const MAX_MS = 30000;  // 硬超时兜底：给 3.6MB 音乐更充足的下载时间，最多等 30 秒必定放行
   const start = Date.now();
   let progress = 0;
   let configReady = false;

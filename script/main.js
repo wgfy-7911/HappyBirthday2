@@ -206,7 +206,17 @@ const animationTimeline = () => {
   const ideaTextTrans = { opacity: 0, y: -20, rotationX: 5, skewX: "15deg" };
   const ideaTextTransLeave = { opacity: 0, y: 20, rotationY: 5, skewX: "-15deg" };
 
-  const tl = new TimelineMax();
+  const replayBtn = document.getElementById("replay");
+  // 放映期间禁用「再看一次」：它虽透明但仍能接收点击，
+  // 手机上点屏幕放烟花时容易误触导致 tl.restart() 跳回「你好啊」
+  if (replayBtn) replayBtn.style.pointerEvents = "none";
+
+  const tl = new TimelineMax({
+    onComplete: function () {
+      // 整段动画播完才允许点「再看一次」
+      if (replayBtn) replayBtn.style.pointerEvents = "auto";
+    }
+  });
   timeline = tl;
 
   tl
@@ -277,8 +287,10 @@ const animationTimeline = () => {
     .staggerFrom(".nine p", 1, ideaTextTrans, 1.2)
     .to(".last-smile", 0.5, { rotation: 90 }, "+=1");
 
-  const replayBtn = document.getElementById("replay");
-  replayBtn.addEventListener("click", function () {
+  if (replayBtn) replayBtn.addEventListener("click", function () {
+    // 双保险：未播完时即使被触发也不重播
+    if (replayBtn.style.pointerEvents === "none") return;
+    replayBtn.style.pointerEvents = "none";  // 重播期间再次锁住，避免连环误触
     tl.restart();
     if (audio && !isPlaying) togglePlay(true);
   });

@@ -36,6 +36,7 @@ let slideDuration = 2.5;
 let audioBlobUrl = "";
 let audioFetchPromise = null;
 let audioDownloadRatio = 0;   // 真实下载进度 0~1
+let audioUnlocked = false;    // 是否已在用户手势中解锁音频播放权限
 
 // 配置就绪信号：main.js 初始化完成（含验证按钮绑定）后放行加载页
 let resolveAppReady;
@@ -199,6 +200,25 @@ function preloadAudioBlob(onProgress) {
   return audioFetchPromise;
 }
 
+// iOS/微信：play() 必须在用户手势的同步调用栈里首次触发，
+// 否则倒计时结束后的自动 play() 会被浏览器拒绝（无声）。
+// 这里在「开始」按钮点击时立即 play→pause 解锁，真正的播放交给倒计时最后一幕。
+function unlockAudioOnGesture() {
+  if (!audio || audioUnlocked) return;
+  if (!audio.src) prepareAudio();
+  const p = audio.play();
+  if (p && p.then) {
+    p.then(function () {
+      audioUnlocked = true;
+      audio.pause();
+      audio.currentTime = 0;
+    }).catch(function () {
+      // 手势里首次 play 可能因音频还没 decode 而失败，保留重试机会
+      audioUnlocked = false;
+    });
+  }
+}
+
 // 启动按钮只绑定一次
 function bindStart() {
   const btn = document.getElementById("startButton");
@@ -206,6 +226,7 @@ function bindStart() {
   btn.dataset.bound = "1";
 
   btn.addEventListener("click", function () {
+    unlockAudioOnGesture();   // 必须在手势同步栈里，不能放进倒计时回调
     document.querySelector(".startSign").style.display = "none";
     runCountdown();
   });

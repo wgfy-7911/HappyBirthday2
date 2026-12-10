@@ -32,6 +32,11 @@ let isPlaying = false;
 let timeline = null;
 let slideDuration = 2.5;
 
+// 音乐强制预下载：整首抓成 Blob 后走本地 URL 播放，彻底摆脱播放时的网络缓冲
+let audioBlobUrl = "";
+let audioFetchPromise = null;
+let audioDownloadRatio = 0;   // 真实下载进度 0~1
+
 // 配置就绪信号：main.js 初始化完成（含验证按钮绑定）后放行加载页
 let resolveAppReady;
 const appReady = new Promise(function (resolve) { resolveAppReady = resolve; });
@@ -136,11 +141,62 @@ function buildSlides(slides) {
   });
 }
 
-// 首次播放时才加载音乐：3.6MB 文件不能在验证阶段下载，否则手机端会被拖死
+// 设置音源：预下载完成就用本地 blob，否则回退在线地址
 function prepareAudio() {
   if (!audio || audio.src) return;
-  audio.src = audioUrl;
+  audio.src = audioBlobUrl || audioUrl;
   audio.load();
+}
+
+// 强制预下载：<audio> 未播放前只缓冲几秒，readyState/canplay 会误报就绪，
+// 手机上点播放时才发现没下完 → 卡顿/失声。fetch 的字节进度是真实的，
+// 下载完成后生成 blob URL，播放全程不再依赖网络。
+function fetchAudioBlob(onProgress) {
+  return fetch(audioUrl, { cache: "force-cache" }).then(function (res) {
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const total = Number(res.headers.get("Content-Length")) || 0;
+    if (!res.body || !res.body.getReader) {
+      return res.blob().then(function (blob) {
+        if (onProgress) onProgress(1);
+        return blob;
+      });
+    }
+    const reader = res.body.getReader();
+    const chunks = [];
+    let received = 0;
+    function pump() {
+      return reader.read().then(function (result) {
+        if (result.done) {
+          if (onProgress) onProgress(1);
+          return new Blob(chunks, { type: "audio/mpeg" });
+        }
+        chunks.push(result.value);
+        received += result.value.length;
+        if (onProgress) onProgress(total > 0 ? Math.min(1, received / total) : 0.5);
+        return pump();
+      });
+    }
+    return pump();
+  });
+}
+
+function preloadAudioBlob(onProgress) {
+  if (!audio || !audioUrl) return Promise.resolve(false);
+  if (audioFetchPromise) return audioFetchPromise;
+  audioFetchPromise = fetchAudioBlob(onProgress).then(function (blob) {
+    audioBlobUrl = URL.createObjectURL(blob);
+    // 若已经在线播放，不切 src，避免中途断流
+    if (!isPlaying && audio) {
+      audio.src = audioBlobUrl;
+      audio.load();
+    }
+    return true;
+  }).catch(function (err) {
+    console.info("音乐预下载失败，回退在线播放", err);
+    prepareAudio();
+    return false;
+  });
+  return audioFetchPromise;
 }
 
 // 启动按钮只绑定一次
@@ -394,7 +450,7 @@ playPauseButton.addEventListener("click", function () {
   if (!loading) return;
 
   const MIN_MS = 1600;   // 至少完整走一遍进度，避免一闪而过
-  const MAX_MS = 15000;  // 硬超时兜底：慢网络最多等 15 秒必定放行
+  const MAX_MS = 20000;  // 硬超时兜底：给 3.6MB 音乐更充足的下载时间，最多等 20 秒必定放行
   const start = Date.now();
   let progress = 0;
   let configReady = false;
@@ -406,7 +462,7 @@ playPauseButton.addEventListener("click", function () {
 
   function stage(p) {
     if (!configReady) return "正在准备一份惊喜…";
-    if (audio && !audioSettled) return "正在装载背景音乐…";
+    if (audio && !audioSettled) return "正在下载背景音乐…";
     if (!imagesSettled) return "正在装载照片…";
     if (p < 100) return "快好了…";
     return "准备好了！";
@@ -420,31 +476,15 @@ playPauseButton.addEventListener("click", function () {
     if (text) text.textContent = stage(p);
   }
 
-  // 音乐真实缓冲比例 0~1
-  function bufferedRatio() {
-    if (!audio || !audio.buffered || audio.buffered.length === 0) return 0;
-    try {
-      const end = audio.buffered.end(audio.buffered.length - 1);
-      const dur = audio.duration;
-      if (dur && isFinite(dur) && dur > 0) return Math.min(1, end / dur);
-    } catch (e) {}
-    return 0;
-  }
-
-  // 配置就绪后，在加载页阶段就开始下载音乐并监听就绪
+  // 配置就绪后，用 fetch 强制把整首音乐下载成 Blob，进度条读真实字节进度
   function beginAudio() {
     audioStarted = true;
     if (!audio) { audioSettled = true; return; }  // 无音乐配置，直接算就绪
-    let settled = false;
-    function settle() { if (settled) return; settled = true; audioSettled = true; }
-    // 只认真正缓冲完成：canplay / readyState>=3 只够播几帧，会导致没加载好就放行
-    audio.addEventListener("canplaythrough", settle);  // 浏览器判断可完整播放
-    audio.addEventListener("error", settle);           // 失败也放行（静音不卡住）
-    audio.addEventListener("progress", function () {
-      if (bufferedRatio() >= 0.95) settle();           // 真实缓冲到 95% 才算就绪
+    preloadAudioBlob(function (ratio) {
+      audioDownloadRatio = ratio;
+    }).then(function () {
+      audioSettled = true;
     });
-    if (audio.readyState >= 4) settle();  // HAVE_ENOUGH_DATA：缓存命中时直接就绪
-    prepareAudio();  // 设置 src 并开始下载
   }
 
   timer = setInterval(function () {
@@ -454,8 +494,8 @@ playPauseButton.addEventListener("click", function () {
     if (audioSettled && imagesSettled) {
       ceiling = 100;
     } else if (audio && !audioSettled) {
-      // 音乐还没缓冲好：30% 起步，按真实缓冲映射到 30~90%
-      ceiling = 30 + bufferedRatio() * 60;
+      // 音乐还没下载完：30% 起步，按 fetch 真实字节进度映射到 30~90%
+      ceiling = 30 + audioDownloadRatio * 60;
     } else if (!imagesSettled) {
       ceiling = 92;  // 音乐好了，照片还在加载，逼近 92% 等照片
     } else {

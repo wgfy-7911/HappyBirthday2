@@ -38,6 +38,59 @@ let audioFetchPromise = null;
 let audioDownloadRatio = 0;   // 真实下载进度 0~1
 let audioUnlocked = false;    // 是否已在用户手势中解锁音频播放权限
 
+// ===== 音频诊断：仅当网址带 ?diag=1 时启用，不影响正常访问 =====
+// 真机（安卓/微信）无声时，把 play() 的真实结果、错误名、audio 状态显示在屏幕顶部，
+// 便于一次性定位问题，而不是继续盲改。
+const DIAG_ON = /[?&]diag=1/.test(location.search);
+const DIAG_T0 = Date.now();
+const diagLines = [];
+function dlog(s) {
+  if (!DIAG_ON) return;
+  diagLines.push(((Date.now() - DIAG_T0) / 1000).toFixed(1) + "s " + s);
+  const box = document.getElementById("audioDiagBox");
+  if (box) { box.textContent = diagLines.join("\n"); box.scrollTop = box.scrollHeight; }
+}
+if (DIAG_ON) {
+  const box = document.createElement("div");
+  box.id = "audioDiagBox";
+  box.style.cssText = "position:fixed;left:0;top:0;z-index:999999;width:100%;max-height:50vh;overflow:auto;background:rgba(0,0,0,.85);color:#8f8;font:12px/1.5 monospace;padding:8px;white-space:pre-wrap;word-break:break-all;box-sizing:border-box;";
+  (document.body || document.documentElement).appendChild(box);
+  dlog("UA=" + navigator.userAgent);
+
+  const origPlay = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () {
+    const self = this;
+    dlog("PLAY() src=" + (self.src || "").slice(0, 45) + " rs=" + self.readyState + " paused=" + self.paused + " net=" + self.networkState);
+    let p;
+    try { p = origPlay.apply(self, arguments); }
+    catch (e) { dlog("PLAY THROW " + (e && e.name) + ": " + (e && e.message)); throw e; }
+    if (p && p.then) {
+      p.then(function () { dlog("PLAY RESOLVED ✓ rs=" + self.readyState + " ct=" + (self.currentTime || 0).toFixed(2)); })
+       .catch(function (e) { dlog("PLAY REJECTED ✗ " + (e && e.name) + ": " + (e && e.message)); });
+    }
+    return p;
+  };
+
+  const OrigAudio = window.Audio;
+  window.Audio = function () {
+    const a = new OrigAudio();
+    ["error", "waiting", "stalled", "canplay", "canplaythrough", "playing", "loadstart", "suspend", "emptied"].forEach(function (ev) {
+      a.addEventListener(ev, function () {
+        dlog("EVT " + ev + " rs=" + a.readyState + " net=" + a.networkState + " err=" + (a.error ? a.error.code : "-") + " ct=" + (a.currentTime || 0).toFixed(2));
+      });
+    });
+    return a;
+  };
+  window.Audio.prototype = OrigAudio.prototype;
+
+  const origCO = URL.createObjectURL;
+  URL.createObjectURL = function (blob) {
+    dlog("createObjectURL size=" + (blob && blob.size) + " type=" + (blob && blob.type));
+    return origCO.call(URL, blob);
+  };
+}
+// ===== 诊断结束 =====
+
 // 配置就绪信号：main.js 初始化完成（含验证按钮绑定）后放行加载页
 let resolveAppReady;
 const appReady = new Promise(function (resolve) { resolveAppReady = resolve; });
@@ -108,11 +161,15 @@ function buildSlides(slides) {
 
   let pending = slides.length;
   let settled = false;
-  function oneDone() {
+  let imgDone = 0;
+  function oneDone(label, w) {
+    dlog("IMG " + (label || "done") + " w=" + (w || 0) + " (" + (imgDone + 1) + "/" + slides.length + ")");
     if (settled) return;
     pending -= 1;
+    imgDone += 1;
     if (pending <= 0) {
       settled = true;
+      dlog("IMAGES ALL DONE");
       if (resolveImagesReady) resolveImagesReady();
     }
   }
@@ -124,11 +181,18 @@ function buildSlides(slides) {
     const img = document.createElement("img");
     img.alt = item.caption || "照片";
     // load / error 都算完成：坏图也不阻塞，避免永远卡在加载页
-    img.addEventListener("load", oneDone, { once: true });
-    img.addEventListener("error", oneDone, { once: true });
-    img.src = item.src || item.image || "img/photo-placeholder.svg";
+    const src = item.src || item.image || "img/photo-placeholder.svg";
+    let counted = false;  // 每张图只记一次，防止 complete 兜底与 load 事件重复计数
+    function done(label, w) {
+      if (counted) return;
+      counted = true;
+      oneDone(label, w);
+    }
+    img.addEventListener("load", function () { done("OK " + src.split("/").pop(), img.naturalWidth); }, { once: true });
+    img.addEventListener("error", function () { done("ERR " + src.split("/").pop(), 0); }, { once: true });
+    img.src = src;
     // 缓存命中时可能同步完成，兜底检查
-    if (img.complete) oneDone();
+    if (img.complete) done("CACHED " + src.split("/").pop(), img.naturalWidth);
     page.appendChild(img);
 
     if (item.caption) {
@@ -487,7 +551,7 @@ playPauseButton.addEventListener("click", function () {
 
   const MIN_MS = 1600;    // 至少完整走一遍进度，避免一闪而过
   const MAX_MS = 30000;   // 照片等其它资源的等待上限
-  const HARD_MAX_MS = 120000; // 音乐的绝对上限：慢网下宁可多等，也要保证 blob 下完再放行
+  const HARD_MAX_MS = 60000;  // 兜底 1 分钟：音乐最多等 60 秒，超时强制放行
   const start = Date.now();
   let progress = 0;
   let configReady = false;

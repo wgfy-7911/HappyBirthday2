@@ -200,21 +200,21 @@ function preloadAudioBlob(onProgress) {
   return audioFetchPromise;
 }
 
-// iOS/微信：play() 必须在用户手势的同步调用栈里首次触发，
-// 否则倒计时结束后的自动 play() 会被浏览器拒绝（无声）。
-// 这里在「开始」按钮点击时立即 play→pause 解锁，真正的播放交给倒计时最后一幕。
+// iOS/微信：play() 必须在用户手势的同步调用栈里真正启动，
+// 延时到倒计时回调里的 play() 会被拒绝（无声）。
+// 因此在「开始」按钮点击时直接播放且不 pause——音乐比动画早约 3 秒响起。
+// 曾试过 play→pause 解锁再把播放放到倒计时，结果 iOS 上延时 play 仍被拒。
 function unlockAudioOnGesture() {
   if (!audio || audioUnlocked) return;
   if (!audio.src) prepareAudio();
+  isPlaying = true;
+  if (playPauseButton) playPauseButton.classList.add("playing");
   const p = audio.play();
   if (p && p.then) {
     p.then(function () {
-      audioUnlocked = true;
-      audio.pause();
-      audio.currentTime = 0;
+      audioUnlocked = true;   // 手势内已真正开始播放，权限已解锁
     }).catch(function () {
-      // 手势里首次 play 可能因音频还没 decode 而失败，保留重试机会
-      audioUnlocked = false;
+      audioUnlocked = false;  // 失败则保留重试机会
     });
   }
 }
@@ -262,9 +262,15 @@ function runCountdown() {
     tl.fromTo(num, 0.45,
       { opacity: 0, scale: 2.2 },
       { opacity: 1, scale: 1, ease: Power2.easeOut }, label);
-    // 数字 1（最后一个）在自己的淡入起点启动音乐
+    // 音乐已在「开始」按钮手势里启动；这里只做兜底：
+    // 仅当 iOS 手势 play() 失败导致音频仍处于暂停时，才尝试补播（正常不会触发）
     if (isLast) {
-      tl.call(function () { if (audio) togglePlay(true); }, null, label);
+      tl.call(function () {
+        if (audio && audio.paused && !audioUnlocked) {
+          const p = audio.play();
+          if (p && p.catch) p.catch(function () {});
+        }
+      }, null, label);
     }
     tl.to(num, 0.35, { opacity: 0, scale: 0.7 }, "+=0.45");
   });

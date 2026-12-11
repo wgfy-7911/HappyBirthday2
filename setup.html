@@ -177,14 +177,6 @@
         <label>第三句前半</label>
         <input type="text" id="text4">
       </div>
-      <div class="row">
-        <label>第三句重点词（会高亮放大）</label>
-        <input type="text" id="text4Adjective">
-      </div>
-      <div class="grid">
-        <div class="row"><label>过渡词</label><input type="text" id="text5Entry"></div>
-        <div class="row"><label>核心告白</label><input type="text" id="text5Content"></div>
-      </div>
       <div class="grid">
         <div class="row"><label>大字第一个</label><input type="text" id="bigTextPart1"></div>
         <div class="row"><label>大字第二个</label><input type="text" id="bigTextPart2"></div>
@@ -254,7 +246,6 @@
     <div class="status" id="status"></div>
   </div>
 
-  <script src="script/config.js"></script>
   <script>
     const DEFAULT_CONFIG = {
       startHint: "准备好了吗？点击开始收下这份惊喜 😊",
@@ -270,9 +261,6 @@
       text2: "我想给你一个惊喜",
       text3: "我认真的想了很久",
       text4: "我认识到，我想要做一些",
-      text4Adjective: "特殊的事情",
-      text5Entry: "因为，",
-      text5Content: "你对于我来说，很特殊",
       smiley: ":)",
       bigTextPart1: "所",
       bigTextPart2: "以",
@@ -292,9 +280,8 @@
     const slidesList = document.getElementById("slidesList");
     let photoDataUrl = "";
     let musicDataUrl = "";
-    // 已有照片/音乐的原始值（data URL 或相对路径），用户未改动时原样保留
-    let baseImagePath = "";
-    let baseMusic = "";
+    let currentMusicPath = "";   // 当前配置里的音乐路径（未重新上传时保留）
+    let currentImagePath = "";   // 当前配置里的头像路径（未重新上传时保留）
 
     function fillForm(config) {
       TEXT_FIELDS.forEach(function (key) {
@@ -303,11 +290,9 @@
       });
       photoDataUrl = "";
       musicDataUrl = "";
-      baseImagePath = config.imagePath || "";
-      baseMusic = config.music || "";
-      document.getElementById("photoPreview").src = baseImagePath || "img/avatar-placeholder.svg";
-      document.getElementById("photoInfo").textContent = "当前：" + (baseImagePath && baseImagePath !== "img/avatar-placeholder.svg" ? "已加载现有照片（不重新上传则保留）" : "默认占位图");
-      document.getElementById("musicInfo").textContent = "当前：" + (baseMusic ? "已加载现有音乐（不重新上传则保留）" : "无音乐");
+      document.getElementById("photoPreview").src = config.imagePath || "img/avatar-placeholder.svg";
+      document.getElementById("photoInfo").textContent = "当前：" + (config.imagePath === "img/avatar-placeholder.svg" ? "默认占位图" : "已设置照片");
+      document.getElementById("musicInfo").textContent = "当前：无音乐";
       document.getElementById("slideDuration").value = config.slideDuration || 2.5;
       renderSlides(config.slides || []);
     }
@@ -373,9 +358,30 @@
       addSlideRow("", "");
     });
 
-    // 优先加载当前已填配置（window.CUSTOM_CONFIG），在其基础上修改；没有则用默认值
-    const existing = window.CUSTOM_CONFIG && Object.keys(window.CUSTOM_CONFIG).length ? window.CUSTOM_CONFIG : DEFAULT_CONFIG;
-    fillForm(Object.assign({}, DEFAULT_CONFIG, existing));
+    fillForm(DEFAULT_CONFIG);
+
+    // 若同目录已有 script/config.js（通过本地服务器打开时），读取它预填表单，
+    // 让用户基于当前 B 版内容修改，而不是清空成默认值。file:// 双击打开时 fetch 会失败，保持默认值。
+    fetch("script/config.js?t=" + Date.now())
+      .then(function (r) { return r.ok ? r.text() : ""; })
+      .then(function (txt) {
+        if (!txt) return;
+        var m = txt.match(/CUSTOM_CONFIG\s*=\s*(\{[\s\S]*\})\s*;/);
+        if (!m) return;
+        var cfg;
+        try { cfg = JSON.parse(m[1]); } catch (e) { return; }
+        fillForm(cfg);
+        if (cfg.imagePath && cfg.imagePath.indexOf("data:") !== 0) {
+          currentImagePath = cfg.imagePath;
+          document.getElementById("photoPreview").src = cfg.imagePath;
+          document.getElementById("photoInfo").textContent = "当前：已使用配置中的照片（" + cfg.imagePath + "）";
+        }
+        if (cfg.music) {
+          currentMusicPath = cfg.music;
+          document.getElementById("musicInfo").textContent = "当前：已使用配置中的音乐（" + cfg.music + "）；不上传则保留";
+        }
+      })
+      .catch(function () {});
 
     document.getElementById("photoInput").addEventListener("change", function (e) {
       const file = e.target.files[0];
@@ -395,7 +401,7 @@
 
     document.getElementById("clearPhoto").addEventListener("click", function () {
       photoDataUrl = "";
-      baseImagePath = "";
+      currentImagePath = "";
       document.getElementById("photoInput").value = "";
       document.getElementById("photoPreview").src = "img/avatar-placeholder.svg";
       document.getElementById("photoInfo").textContent = "当前：默认占位图";
@@ -422,8 +428,8 @@
         const el = document.getElementById(key);
         cfg[key] = el ? el.value : DEFAULT_CONFIG[key];
       });
-      cfg.imagePath = photoDataUrl || baseImagePath || "img/avatar-placeholder.svg";
-      cfg.music = musicDataUrl || baseMusic;
+      cfg.imagePath = photoDataUrl || currentImagePath || "img/avatar-placeholder.svg";
+      cfg.music = musicDataUrl || currentMusicPath;
       cfg.fonts = [];
       cfg.slideDuration = Number(document.getElementById("slideDuration").value) || 2.5;
       cfg.slides = [];
@@ -470,6 +476,8 @@
 
     document.getElementById("resetBtn").addEventListener("click", function () {
       fillForm(DEFAULT_CONFIG);
+      currentImagePath = "";
+      currentMusicPath = "";
       showStatus("表单已恢复为默认内容，但还没有覆盖你的配置文件。");
     });
   </script>
